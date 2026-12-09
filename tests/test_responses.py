@@ -5,7 +5,7 @@ from typing import Any
 import pytest
 from pytest_httpx import HTTPXMock
 
-from glances_api import Glances
+from glances_api import Glances, _format_uptime
 from glances_api.exceptions import GlancesApiNoDataAvailable
 
 PLUGINS_LIST_RESPONSE = [
@@ -402,6 +402,136 @@ HA_SENSOR_DATA_V4: dict[str, Any] = {
 }
 
 
+def _v5_list(key: str, *items: dict[str, Any]) -> dict[str, Any]:
+    """Wrap items the way Glances v5 wraps list plugins."""
+    return {"data": list(items), "_key": key, "_levels": {}}
+
+
+# Container start times are relative to this frozen "now"
+NOW = 1_796_000_000
+
+RESPONSE_V5: dict[str, Any] = {
+    "amps": _v5_list("name", {"name": "Nginx", "result": None, "count": 0}),
+    "containers": _v5_list(
+        "name",
+        {
+            "name": "container1",
+            "id": "1234",
+            "status": "healthy",
+            "engine": "docker",
+            "cpu_percent": 0.37484029484029485,
+            "memory_usage": 104857600,
+            "started_at": NOW - 28,
+        },
+        {
+            "name": "container2",
+            "id": "5678",
+            "status": "exited",
+            "engine": "docker",
+            "cpu_percent": None,
+            "memory_usage": None,
+            "started_at": None,
+        },
+    ),
+    "diskio": _v5_list(
+        "disk_name",
+        {"disk_name": "nvme0n1", "read_bytes": 12265.8, "write_bytes": 0.0},
+    ),
+    "fs": _v5_list(
+        "mnt_point",
+        {
+            "mnt_point": "/ssl",
+            "size": 511320748032,
+            "used": 32910458880,
+            "free": 457917374464,
+            "percent": 6.7,
+        },
+    ),
+    "gpu": _v5_list(
+        "gpu_id",
+        {
+            "gpu_id": "intel0",
+            "name": "Intel GPU",
+            "mem": 0,
+            "proc": 12,
+            "temperature": None,
+            "fan_speed": None,
+        },
+    ),
+    "load": {"min1": 0.5, "min5": 0.4, "min15": 0.3, "cpucore": 4},
+    "mem": {
+        "percent": 27.6,
+        "used": 1097981952,
+        "free": 2878337024,
+        "time_since_update": 2.0,
+        "_levels": {},
+    },
+    "network": _v5_list(
+        "interface_name",
+        {
+            "interface_name": "eth0",
+            "bytes_recv": 6377770.4,
+            "bytes_sent": 41670.0,
+            "bytes_speed_rate_per_sec": 1250000000.0,
+            "is_up": True,
+        },
+    ),
+    "percpu": _v5_list("cpu_number", {"cpu_number": 0, "total": 22.1}),
+    "quicklook": {"cpu": 10.6, "_levels": {}},
+    "raid": _v5_list(
+        "name",
+        {"name": "md0", "type": "raid1", "status": "active", "used": 2, "available": 2},
+    ),
+    "sensors": _v5_list(
+        "label",
+        {"label": "cpu_thermal 1", "value": 59, "type": "temperature_core"},
+    ),
+    "uptime": {"seconds": 296720, "time_since_update": 2.0, "_levels": {}},
+}
+
+HA_SENSOR_DATA_V5: dict[str, Any] = {
+    "amps": {"Nginx": {"result": "None", "resultcount": 0}},
+    "containers": {
+        "container1": {"container_cpu_use": 0.4, "container_memory_use": 100.0},
+    },
+    "containerslist": '["{\\"n\\": \\"container1\\", \\"c\\": 0.4, \\"m\\": 100.0, \\"u\\": \\"28 secs\\", \\"s\\": \\"healthy\\", \\"i\\": \\"1234\\", \\"e\\": \\"docker\\"}", "{\\"n\\": \\"container2\\", \\"c\\": 0, \\"m\\": 0.0, \\"u\\": \\"None\\", \\"s\\": \\"exited\\", \\"i\\": \\"5678\\", \\"e\\": \\"docker\\"}"]',
+    "cpu": {"cpu_use_percent": 10.6},
+    "diskio": {"nvme0n1": {"read": 12266, "write": 0}},
+    "docker": {"docker_active": 1, "docker_cpu_use": 0.4, "docker_memory_use": 100.0},
+    "fs": {
+        "/ssl": {
+            "disk_use": 30.7,
+            "disk_use_percent": 6.7,
+            "disk_free": 426.5,
+            "disk_size": 476.2,
+        },
+    },
+    "gpu": {
+        "Intel GPU (GPU intel0)": {
+            "mem": 0,
+            "proc": 12,
+            "temperature": None,
+            "fan_speed": None,
+        },
+    },
+    "load": {"processor_load": 0.3, "processor_load_1m": 0.5, "processor_load_5m": 0.4},
+    "mem": {"memory_use_percent": 27.6, "memory_use": 1047.1, "memory_free": 2745.0},
+    "network": {"eth0": {"is_up": True, "rx": 6377770, "tx": 41670, "speed": 9.8}},
+    "percpu": {"0": {"cpu_use_percent": 22.1}},
+    "raid": {
+        "md0": {
+            "name": "md0",
+            "type": "raid1",
+            "status": "active",
+            "used": 2,
+            "available": 2,
+        },
+    },
+    "sensors": {"cpu_thermal 1": {"temperature_core": 59}},
+    "uptime": "3 days, 10:25:20",
+}
+
+
 @pytest.mark.asyncio
 async def test_non_existing_endpoint(httpx_mock: HTTPXMock) -> None:
     """Test a non-exisiting endpoint."""
@@ -513,3 +643,67 @@ async def test_ha_sensor_data_with_incomplete_container_information(
     result = await client.get_ha_sensor_data()
 
     assert result == ha_sensor_data
+
+
+@pytest.mark.asyncio
+async def test_ha_sensor_data_v5(
+    httpx_mock: HTTPXMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Test the return value for ha sensors with Glances v5."""
+    monkeypatch.setattr("glances_api.time.time", lambda: NOW)
+    httpx_mock.add_response(url="http://localhost:61208/api/5/all", json=RESPONSE_V5)
+
+    client = Glances(version=5)
+    result = await client.get_ha_sensor_data()
+
+    assert result == HA_SENSOR_DATA_V5
+
+
+@pytest.mark.asyncio
+async def test_ha_sensor_data_v5_first_sample(httpx_mock: HTTPXMock) -> None:
+    """Test Glances v5 right after it starts, without rates or empty plugins."""
+    response = {
+        "containers": _v5_list("name"),
+        "diskio": _v5_list("disk_name", {"disk_name": "nvme0n1"}),
+        "network": _v5_list("interface_name", {"interface_name": "lo"}),
+        "raid": _v5_list("name"),
+        # A plugin which has not published anything yet
+        "sensors": {},
+    }
+    httpx_mock.add_response(json=response)
+
+    client = Glances(version=5)
+    result = await client.get_ha_sensor_data()
+
+    assert result == {
+        "diskio": {"nvme0n1": {"read": None, "write": None}},
+        "network": {"lo": {"is_up": None, "rx": None, "tx": None, "speed": 0.0}},
+    }
+
+
+@pytest.mark.parametrize(
+    ("age", "expected"),
+    [
+        (0, "just now"),
+        (59, "59 secs"),
+        (60, "a min"),
+        (600, "10 mins"),
+        (3600, "an hour"),
+        (10800, "3 hours"),
+        (86400, "yesterday"),
+        (3 * 86400, "3 days"),
+        (7 * 86400, "a week"),
+        (21 * 86400, "3 weeks"),
+        (31 * 86400, "a month"),
+        (90 * 86400, "3 months"),
+        (365 * 86400, "an year"),
+        (800 * 86400, "2 years"),
+    ],
+)
+def test_format_uptime(
+    monkeypatch: pytest.MonkeyPatch, age: int, expected: str
+) -> None:
+    """Test the container uptime formatting."""
+    monkeypatch.setattr("glances_api.time.time", lambda: NOW)
+
+    assert _format_uptime(NOW - age) == expected
