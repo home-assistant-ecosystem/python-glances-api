@@ -120,9 +120,9 @@ class Glances:
         if data := self.data.get("sensors"):
             sensor_data["sensors"] = {}
             for sensor in data:
-                sensor_data["sensors"][sensor["label"]] = {
-                    sensor["type"]: sensor["value"]
-                }
+                sensor_data["sensors"].setdefault(sensor["label"], {})[
+                    sensor["type"]
+                ] = sensor["value"]
         if data := self.data.get("mem"):
             sensor_data["mem"] = {
                 "memory_use_percent": data["percent"],
