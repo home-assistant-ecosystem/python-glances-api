@@ -456,6 +456,43 @@ async def test_ha_sensor_data(
 
 
 @pytest.mark.asyncio
+async def test_ha_sensor_data_sensors_with_same_label(httpx_mock: HTTPXMock) -> None:
+    """Test that sensors sharing a label but not a type are all kept."""
+    response = {
+        **RESPONSE,
+        "sensors": [
+            {
+                "label": "Chipset",
+                "value": 78,
+                "warning": None,
+                "critical": None,
+                "unit": "C",
+                "type": "temperature_core",
+                "key": "label",
+            },
+            {
+                "label": "Chipset",
+                "value": 4487,
+                "warning": None,
+                "critical": None,
+                "unit": "R",
+                "type": "fan_speed",
+                "key": "label",
+            },
+        ],
+    }
+
+    httpx_mock.add_response(json=response)
+
+    client = Glances(version=3)
+    result = await client.get_ha_sensor_data()
+
+    assert result["sensors"] == {
+        "Chipset": {"temperature_core": 78, "fan_speed": 4487}
+    }
+
+
+@pytest.mark.asyncio
 async def test_ha_sensor_data_diskio_first_sample(httpx_mock: HTTPXMock) -> None:
     """Test the diskio sensors on the first sample after Glances v4 starts."""
     # No previous sample yet: no "time_since_update", no rates, raw counters
