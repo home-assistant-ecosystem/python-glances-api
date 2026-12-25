@@ -105,6 +105,12 @@ class Glances:
         """Create a dictionary with data for Home Assistant sensors."""
         await self.get_data("all")
 
+        if self.version >= 5:
+            # Glances 5 wraps list plugins in an envelope: {"data": [...], ...}
+            for key, val in list(self.data.items()):
+                if isinstance(val, dict) and isinstance(val.get("data"), list):
+                    self.data[key] = val["data"]
+
         sensor_data: dict[str, Any] = {}
 
         if disks := self.data.get("fs"):
@@ -167,14 +173,19 @@ class Glances:
                     if (tx_bytes := network.get("tx")) is not None:
                         tx = round(tx_bytes / time_since_update)
                 else:
-                    # New network sensors in Glances v4
+                    # New network sensors in Glances v4; v5 dropped *_rate_per_sec and
+                    # carries the rate in bytes_recv/bytes_sent (and no link "speed").
                     rx = network.get("bytes_recv_rate_per_sec")
+                    if rx is None:
+                        rx = network.get("bytes_recv")
                     tx = network.get("bytes_sent_rate_per_sec")
+                    if tx is None:
+                        tx = network.get("bytes_sent")
                 sensor_data["network"][network["interface_name"]] = {
                     "is_up": network.get("is_up"),
                     "rx": rx,
                     "tx": tx,
-                    "speed": round(network["speed"] / 1024**3, 1),
+                    "speed": round(network["speed"] / 1024**3, 1) if network.get("speed") is not None else None,
                 }
         containers_data = None
         if self.version <= 3:
@@ -185,6 +196,13 @@ class Glances:
         else:
             # Glances v4 provides a list of containers
             containers_data = self.data.get("containers")
+        if self.version >= 5 and containers_data:
+            # v5 containers are flat (cpu_percent / memory_usage); v4 nested (cpu.total / memory.usage)
+            for container in containers_data:
+                if isinstance(container, dict) and not isinstance(container.get("cpu"), dict):
+                    container["cpu"] = {"total": container.get("cpu_percent", 0)}
+                if isinstance(container, dict) and not isinstance(container.get("memory"), dict):
+                    container["memory"] = {"usage": container.get("memory_usage", 0)}
         if containers_data:
             sensor_data["containers"] = {}
             active_containers = [
@@ -235,6 +253,15 @@ class Glances:
         if data := self.data.get("raid"):
             sensor_data["raid"] = data
         if data := self.data.get("uptime"):
+            if isinstance(data, dict) and "seconds" in data:
+                # Glances 5 returns {"seconds": N}; consumers expect a duration string
+                secs = int(data["seconds"])
+                h, m, sec = secs % 86400 // 3600, secs % 3600 // 60, secs % 60
+                data = (
+                    f"{secs // 86400} days, {h}:{m:02d}:{sec:02d}"
+                    if secs >= 86400
+                    else f"{h}:{m:02d}:{sec:02d}"
+                )
             sensor_data["uptime"] = data
         if data := self.data.get("gpu"):
             sensor_data["gpu"] = {}
@@ -276,4 +303,10 @@ class Glances:
                     "resultcount": rescount
                 }
         
+        if isinstance(sensor_data.get("raid"), list):
+            # The v5 envelope unwrap leaves raid as a list; consumers expect {name: {...}}
+            sensor_data["raid"] = {
+                r["name"]: r for r in sensor_data["raid"] if isinstance(r, dict) and "name" in r
+            }
+
         return sensor_data

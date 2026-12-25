@@ -550,3 +550,68 @@ async def test_ha_sensor_data_with_incomplete_container_information(
     result = await client.get_ha_sensor_data()
 
     assert result == ha_sensor_data
+
+
+V5_RESPONSE: dict[str, Any] = {
+    "quicklook": {"cpu": 12.5, "mem": 40.0, "load": 1.0},
+    "mem": {"percent": 40.0, "used": 8 * 1024**2, "free": 12 * 1024**2, "total": 20 * 1024**2},
+    "memswap": {"percent": 0.0, "used": 0, "free": 2 * 1024**3, "total": 2 * 1024**3},
+    "load": {"min1": 1.0, "min5": 0.8, "min15": 0.6},
+    "processcount": {"running": 5, "total": 100, "thread": 200, "sleeping": 90},
+    "uptime": {"seconds": 90061},
+    "fs": {
+        "data": [
+            {
+                "device_name": "/dev/sda1",
+                "mnt_point": "/",
+                "fs_type": "ext4",
+                "used": 10 * 1024**3,
+                "size": 20 * 1024**3,
+                "percent": 50.0,
+                "free": 10 * 1024**3,
+            }
+        ]
+    },
+    "sensors": {"data": [{"label": "Core 0", "type": "temperature_core", "value": 45.0, "unit": "C"}]},
+    "network": {"data": [{"interface_name": "eth0", "is_up": True, "bytes_recv": 1000.0, "bytes_sent": 2000.0}]},
+    "percpu": {"data": [{"cpu_number": 0, "total": 12.5}]},
+    "containers": {
+        "data": [
+            {
+                "name": "web",
+                "id": "abcd1234efgh",
+                "status": "running",
+                "cpu_percent": 3.0,
+                "memory_usage": 2 * 1024**2,
+                "uptime": None,
+                "engine": "docker",
+            }
+        ]
+    },
+    "raid": {"data": [{"name": "md0", "status": "active", "available": "2", "used": "1"}], "_key": "name"},
+}
+
+
+@pytest.mark.asyncio
+async def test_ha_sensor_data_v5(httpx_mock: HTTPXMock) -> None:
+    """Glances 5 changes the envelope and some shapes; the parser must adapt."""
+    httpx_mock.add_response(json=V5_RESPONSE)
+
+    client = Glances(version=5)
+    result = await client.get_ha_sensor_data()
+
+    # {"data": [...]} envelope is unwrapped
+    assert result["fs"]["/"]["disk_use_percent"] == 50.0
+    assert result["sensors"]["Core 0"] == {"temperature_core": 45.0}
+    # v5 network: no *_rate_per_sec, no "speed"
+    assert result["network"]["eth0"]["rx"] == 1000.0
+    assert result["network"]["eth0"]["tx"] == 2000.0
+    assert result["network"]["eth0"]["speed"] is None
+    # v5 uptime: {"seconds": N} -> duration string
+    assert result["uptime"] == "1 days, 1:01:01"
+    # v5 containers: flat cpu_percent/memory_usage -> nested cpu/memory
+    assert result["containers"]["web"]["container_cpu_use"] == 3.0
+    assert result["containers"]["web"]["container_memory_use"] == 2.0
+    # v5 raid: wrapped list -> {name: {...}}
+    assert result["raid"]["md0"]["status"] == "active"
+    assert result["cpu"]["cpu_use_percent"] == 12.5
